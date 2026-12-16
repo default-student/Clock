@@ -1,6 +1,6 @@
 # Fork releases
 
-`.github/workflows/fork-release.yml` checks upstream for stable Fossify Clock releases hourly, merges a newer release into the fork, records the upstream tag, and publishes a signed APK. It also builds on pushes to `main` and can be started with **Actions > Build and publish customized Fossify Clock > Run workflow**. The scheduled sync uses a normal merge. If upstream changes conflict with fork changes, the workflow stops before pushing; resolve the conflict in the fork and run the workflow again.
+`.github/workflows/fork-release.yml` checks upstream for stable Fossify Clock releases once a day (03:17 UTC), merges a newer release into the fork, records the upstream tag, and publishes a signed APK. It also builds on pushes to `main` and can be started with **Actions > Build and publish customized Fossify Clock > Run workflow**. The scheduled sync uses a normal merge. If upstream changes conflict with fork changes, the workflow stops before pushing; resolve the conflict in the fork and run the workflow again.
 
 Before the first release, add these repository Actions secrets:
 
