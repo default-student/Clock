@@ -3,8 +3,13 @@ name: Build and publish customized Fossify Clock
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/**'
+      - '**.md'
+      - 'docs/**'
   schedule:
-    - cron: '17 3 * * *'
+    # Every other day, staggered with the other forks, not on the full hour.
+    - cron: '17 2 1-31/2 * *'
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +21,7 @@ permissions: {}
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -26,12 +32,13 @@ jobs:
           fetch-depth: 0
 
       - name: Integrate the latest stable upstream release
+        id: sync
         if: github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
+          echo 'merged=false' >> "$GITHUB_OUTPUT"
           git remote add upstream https://github.com/FossifyOrg/Clock.git
           git fetch upstream '+refs/tags/*:refs/tags/upstream/*'
           baseline="$(tr -d '\r\n' < .github/upstream-release-tag)"
@@ -45,21 +52,47 @@ jobs:
             exit 0
           fi
 
+          marker="sync-conflict/${latest_tag}"
+          if [[ -n "$(git ls-remote --heads origin "refs/heads/${marker}")" ]]; then
+            echo "::warning::Upstream ${latest_tag} has a known merge conflict (branch ${marker}). Skipping the merge until it is resolved by hand."
+            exit 0
+          fi
+
           upstream_sha="$(git rev-parse "refs/tags/upstream/${latest_tag}^{commit}")"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Do not auto-resolve conflicts. A failed merge exits before any fork push.
-          git merge --no-edit "$upstream_sha"
+          if ! git merge-base --is-ancestor "$upstream_sha" HEAD; then
+            # The fork owns .github/workflows: never take upstream workflow changes.
+            git merge --no-commit --no-ff "$upstream_sha" || true
+            if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+              echo "::error::git merge of upstream ${latest_tag} failed without starting a merge."
+              exit 1
+            fi
+            git rm -r -q -f --ignore-unmatch -- .github/workflows
+            if git cat-file -e HEAD:.github/workflows 2>/dev/null; then
+              git checkout HEAD -- .github/workflows
+            fi
+            conflicts="$(git diff --name-only --diff-filter=U)"
+            if [[ -n "$conflicts" ]]; then
+              printf 'Conflicting files:\n%s\n' "$conflicts"
+              git merge --abort
+              git push origin "HEAD:refs/heads/${marker}"
+              echo "::error::Upstream ${latest_tag} conflicts with the fork. Resolve by hand: git fetch https://github.com/FossifyOrg/Clock.git tag ${latest_tag}; git merge --no-ff ${latest_tag}; keep the fork's .github/workflows; set .github/upstream-release-tag to ${latest_tag}; commit and push to main; then delete branch ${marker}. Later runs skip ${latest_tag} while ${marker} exists."
+              exit 1
+            fi
+          fi
           printf '%s\n' "$latest_tag" > .github/upstream-release-tag
           git add .github/upstream-release-tag
           git commit -m "chore: integrate upstream release ${latest_tag}"
           git push origin HEAD:refs/heads/main
+          echo 'merged=true' >> "$GITHUB_OUTPUT"
 
       - name: Resolve the release source
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          MERGED: ${{ steps.sync.outputs.merged }}
         shell: bash
         run: |
           set -euo pipefail
@@ -71,11 +104,22 @@ jobs:
             fi
           fi
 
+          source_sha="$(git rev-parse HEAD)"
+          if [[ "$EVENT_NAME" == 'schedule' && "$MERGED" != 'true' ]]; then
+            # Scheduled runs build only for real code changes since the last fork release.
+            release_sha="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(any(.assets[]?; .name == "clock-fork.apk")) | ((.body // "") | capture("Fork source commit: `(?<sha>[0-9a-f]{40})`").sha // empty)' | sed -n '1p')"
+            if [[ -n "$release_sha" ]] && git cat-file -e "${release_sha}^{commit}" 2>/dev/null \
+              && git diff --quiet "$release_sha" HEAD -- . ':!.github' ':!*.md' ':!docs'; then
+              echo "No upstream update and no code changes since the last fork release (${release_sha})."
+              echo 'build=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
           baseline="$(tr -d '\r\n' < .github/upstream-release-tag)"
           upstream_tag="$baseline"
           upstream_body="$(gh api "repos/FossifyOrg/Clock/releases/tags/${baseline}" --jq '.body // "No upstream release notes were published."')"
 
-          source_sha="$(git rev-parse HEAD)"
           existing="$(SOURCE_SHA="$source_sha" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select((.body // "") | contains("Fork source commit: `" + env.SOURCE_SHA + "`")) | select(any(.assets[]?; .name == "clock-fork.apk")) | .tag_name' | head -n 1)"
           if [[ -n "$existing" ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
