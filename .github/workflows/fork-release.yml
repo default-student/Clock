@@ -104,22 +104,18 @@ jobs:
             fi
           fi
 
-          source_sha="$(git rev-parse HEAD)"
           if [[ "$EVENT_NAME" == 'schedule' && "$MERGED" != 'true' ]]; then
-            # Scheduled runs build only for real code changes since the last fork release.
-            release_sha="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select(any(.assets[]?; .name == "clock-fork.apk")) | ((.body // "") | capture("Fork source commit: `(?<sha>[0-9a-f]{40})`").sha // empty)' | sed -n '1p')"
-            if [[ -n "$release_sha" ]] && git cat-file -e "${release_sha}^{commit}" 2>/dev/null \
-              && git diff --quiet "$release_sha" HEAD -- . ':!.github' ':!*.md' ':!docs'; then
-              echo "No upstream update and no code changes since the last fork release (${release_sha})."
-              echo 'build=false' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+            # Scheduled runs build only after merging a new upstream release in this run.
+            echo 'No new upstream release was merged; nothing to build.'
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           baseline="$(tr -d '\r\n' < .github/upstream-release-tag)"
           upstream_tag="$baseline"
           upstream_body="$(gh api "repos/FossifyOrg/Clock/releases/tags/${baseline}" --jq '.body // "No upstream release notes were published."')"
 
+          source_sha="$(git rev-parse HEAD)"
           existing="$(SOURCE_SHA="$source_sha" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[] | select((.body // "") | contains("Fork source commit: `" + env.SOURCE_SHA + "`")) | select(any(.assets[]?; .name == "clock-fork.apk")) | .tag_name' | head -n 1)"
           if [[ -n "$existing" ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
